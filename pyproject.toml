@@ -11,8 +11,8 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Frank Lynam" }]
 requires-python = ">=3.9"
-dependencies = ["prompt_toolkit>=3.0.36,<4", "pygments>=2.10"]
-keywords = ["hobkin", "agent", "chat", "terminal", "tui", "prompt_toolkit"]
+dependencies = []
+keywords = ["hobkin", "agent", "chat", "terminal", "tui", "stdlib"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
@@ -22,6 +22,7 @@ classifiers = [
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.14",
+    "Operating System :: POSIX",
     "Topic :: Terminals",
 ]
 

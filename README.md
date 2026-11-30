@@ -10,6 +10,9 @@ pip install hearthside        # or: pip install "hobkin[chat]"
 hobkin chat
 ```
 
+Like hobkin, it's the Python standard library and nothing else: **no dependencies**. It drives the terminal itself
+(raw mode, the key codes terminals send, ANSI drawing), so it's for POSIX terminals: Linux, macOS, WSL.
+
 - **Input that's yours.** Enter sends. Alt+Enter starts a new line (so does Shift+Enter, in terminals that tell
   it apart from Enter: kitty, WezTerm, recent iTerm2 and Windows Terminal; Ctrl+J works everywhere). A paste
   lands as one block you can edit before sending, however many lines it has. Up arrow walks your history.
@@ -21,7 +24,8 @@ hobkin chat
 - **Commands complete as you type,** with what each does beside it. **`/model` then Tab is a model picker:** your
   configured models, each with its service, the one in use, and any rate limit it's waiting out. Pick the same model
   on another service when one runs out of quota, and the switch happens at once.
-- **Code blocks in colour,** by the language their fence names (Pygments).
+- **Code blocks in colour,** by the language their fence names: Python, shell, JavaScript/TypeScript, the C family
+  (C, C++, Java, C#, Go, Rust, Swift, Kotlin...), SQL, Ruby/Lua/Perl, YAML/TOML/INI, CSS, JSON, HTML/XML and diffs.
 - **Tab completes file paths** as you type them in a message, from the folder you started the chat in.
 - **Scroll back and search:** PgUp opens the whole conversation full-screen (PgUp/PgDn and the arrows to move),
   Ctrl-F searches it (Enter to stop at a match, n and N for the next and the one before), and Esc or q brings you
@@ -56,7 +60,11 @@ hearthside.chat(
 )
 ```
 
+`terminal=hearthside.Pipe()` runs it with no terminal at all: keys go in with `pipe.send()`, what it draws collects in
+`pipe.out` (that's how the tests drive it).
+
 ## Development
 
-`python3 tests/test_hearthside.py` drives `chat` with typed keys (no terminal needed). Releases: publishing a GitHub
+`python3 tests/test_hearthside.py` drives `chat` with typed keys through a `Pipe` (no terminal needed) and replays what
+it draws on a small screen emulator, so the checks are on what you'd see. Releases: publishing a GitHub
 release `vX.Y.Z` matching `__version__` uploads to PyPI.
