@@ -336,8 +336,18 @@ check("feed lines up tables and tidies bullets, but not inside code",
       fed[1].startswith("\x1b[1m│ a") and fed[4] == "• one" and fed[5] == "  • two" and "| not | a table |" in fed and "- nor a list" in fed, fed)
 
 # --- the scrollback view ----------------------------------------------------------------------------------------------
-sent, _, _, _, pipe = run(["keep me", "\x1b[5~", "q", " too\r"])
-check("PgUp opens the scrollback view; back from it, what you were typing is still there", sent == ["keep me too"], sent)
+sent, _, _, _, pipe = run(["keep me", "\x1b[5~", "\x1b[F", " too\r"])
+check("PgUp scrolls the chat back; End comes back, and what you were typing is still there", sent == ["keep me too"], sent)
+sent, *_ = run(["keep", "\x1b[5~", "s\r"])
+check("typing while scrolled back comes back and types", sent == ["keeps"], sent)
+back = [f"\x1b[35ms1>\x1b[0m line {i}" for i in range(60)]
+sent, _, _, _, pipe = run(["typing", "\x1b[5~"], rows=12, pause=0.5, backlog=lambda: back)
+after = pipe.snap.split("\x1b[5~")[-1] if "\x1b[5~" in pipe.snap else pipe.snap
+scr = VT(100, 12).feed(pipe.snap).screen()
+check("PgUp scrolls in place: older lines above, in colour, the input and status bar still below, no other screen",
+      any("line 49" in r for r in scr) and not any("line 59" in r for r in scr) and "> typing" in scr
+      and any(r.startswith("scrolled back") for r in scr) and "\x1b[?1049h" not in pipe.snap
+      and "\x1b[35ms1>" in pipe.snap.split("scrolled back")[0][-3000:], scr)
 sent, _, _, _, pipe = run(["\x06", "hello", "\r", "n", "\x1b", "after search\r"], pause=0.2)
 check("Ctrl-F opens it searching; Esc comes back to the chat", sent == ["after search"], sent)
 pipe = hearthside.Pipe(80, 12)

@@ -30,9 +30,11 @@ Like hobkin, it's the Python standard library and nothing else: **no dependencie
 - **Code blocks in colour,** by the language their fence names: Python, shell, JavaScript/TypeScript, the C family
   (C, C++, Java, C#, Go, Rust, Swift, Kotlin...), SQL, Ruby/Lua/Perl, YAML/TOML/INI, CSS, JSON, HTML/XML and diffs.
 - **Tab completes file paths** as you type them in a message, from the folder you started the chat in.
-- **Scroll back and search:** PgUp opens the whole conversation full-screen (PgUp/PgDn and the arrows to move),
-  Ctrl-F searches it (Enter to stop at a match, n and N for the next and the one before), and Esc or q brings you
-  back to the chat with what you were typing. Ctrl-F from the chat opens it searching.
+- **Scroll back:** PgUp scrolls the chat above the input back through the whole conversation, in place and in
+  colour, with the input and status bar where they were (PgUp/PgDn and the arrows move; End, Esc, or PgDn at the
+  bottom comes back; typing comes back and types).
+- **Search:** Ctrl-F opens the conversation full-screen, searching (Enter to stop at a match, n and N for the next
+  and the one before); Esc or q brings you back to the chat with what you were typing.
 - **Tables lined up** in columns, and list bullets tidied, in the chat and in the scrollback.
 - **Drafts kept:** a half-written message survives leaving the chat or a dropped connection, and is there to
   finish when you come back (beside the history file, as `HISTORY.draft`, until it's sent or cleared with Ctrl-C).

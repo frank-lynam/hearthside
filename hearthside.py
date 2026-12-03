@@ -15,8 +15,8 @@ Install hearthside beside it (`pip install hearthside`) and `hobkin chat` uses t
   full);
 - code blocks in what the agent says are coloured by their language;
 - Tab completes file paths, from the folder you started in;
-- PgUp opens the whole conversation to scroll back through, and Ctrl-F to search it (n and N for the next and
-  the one before); Esc or q comes back to the chat, with what you were typing;
+- PgUp scrolls the chat back in place, in colour, the input staying where it is (End or Esc comes back); Ctrl-F
+  opens the whole conversation to search it (n and N for the next and the one before), Esc or q to come back;
 - tables the agent writes are lined up in columns, and list bullets tidied;
 - a half-written message is kept: leave, or lose the connection, and it's there when you come back.
 
@@ -45,7 +45,7 @@ try:
 except ImportError:                                      # pragma: no cover (not a POSIX terminal: the plain chat)
     termios = None
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 HELP = ("-- chatting with {name}: Enter sends, Alt+Enter (or Shift+Enter) for a new line; a paste stays one message (a long one folded); "
         "Tab completes /commands and paths{f1}; Ctrl-C clears, Ctrl-D leaves --")
@@ -839,6 +839,78 @@ class Screen:
 
 # --- the scrollback view ---------------------------------------------------------------------------------------------
 
+def wrap_colour(line: str, width: int) -> list[str]:
+    """A coloured line cut into rows of `width` columns, each row carrying the colours that were on where it starts."""
+    rows, cur, vis, on, i = [], "", 0, "", 0
+    while i < len(line):
+        m = ANSI_RE.match(line, i)
+        if m:
+            code = m.group(0)
+            cur += code
+            if code.endswith("m"):
+                on = "" if code in ("\x1b[0m", "\x1b[m") else on + code
+            i = m.end()
+            continue
+        w = char_width(line[i])
+        if vis + w > width and vis:
+            rows.append(cur + OFF)
+            cur, vis = on, 0
+        cur += line[i]
+        vis += w
+        i += 1
+    rows.append(cur + OFF)
+    return rows
+
+
+def scroll_inline(screen, term, keys, lines: list[str]) -> None:
+    """PgUp: the chat above the input scrolls back, in place and in colour (the input and status bar stay where they
+    are). PgUp/PgDn and the arrows move; End, Esc, or PgDn at the bottom comes back; typing comes back and types.
+    It draws over the screen, not into the terminal's own scrollback, and leaves the latest lines showing."""
+    saved_status, screen.menu = screen.status, None
+    screen.status = "scrolled back: PgUp/PgDn or the arrows · End or Esc to come back"
+    cols, height = term.size()
+    rows = []
+    for ln in Painter().feed(list(lines), cols - 1):
+        rows += wrap_colour(ln, cols - 1)
+    h = max(1, height - len(screen.layout(screen.editor, None, screen.status)[0]))
+    end = max(0, len(rows) - h)
+    top = max(0, end - (h - 1))
+
+    def paint(at):
+        out = "\x1b[?25l" + screen.erase() + "\x1b[H"
+        for r in range(h):
+            out += (rows[at + r] if at + r < len(rows) else "") + OFF + "\x1b[K\r\n"
+        term.write(out)
+        screen.draw()
+    try:
+        while True:
+            with screen.lock:
+                paint(top)
+            key = keys.next(0.5)
+            if key is None:
+                continue
+            kind, name = key
+            if name == "pageup":
+                top = max(0, top - (h - 1))
+            elif name == "pagedown":
+                if top >= end:
+                    break
+                top = min(end, top + (h - 1))
+            elif name == "up":
+                top = max(0, top - 1)
+            elif name == "down":
+                top = min(end, top + 1)
+            elif name in ("end", "escape"):
+                break
+            else:                                        # anything else: back to the chat, and the key does its job
+                keys.ready.insert(0, key)
+                break
+    finally:
+        with screen.lock:
+            screen.status = saved_status
+            paint(end)
+
+
 def scrollback(lines: list[str], search: bool = False, width: int = 100, term=None, keys: Keys | None = None) -> None:
     """The conversation, full screen: PgUp/PgDn and the arrows scroll, Ctrl-F searches (Enter to stop there, n and
     N for the next and the one before), Esc or q goes back. Starts at the end, where you were."""
@@ -1214,7 +1286,20 @@ def run(editor, screen, keys, term, completer, local, send, draft, paging, resiz
                     except Exception:
                         pass
                     continue
-            elif what in ("pageup", "c-f"):              # the scrollback view, then back where you were
+            elif what == "pageup":                       # the chat above scrolls back in place, then comes back
+                paging.set()
+                try:
+                    try:
+                        lines = transcript()
+                    except Exception:
+                        lines = []
+                    scroll_inline(screen, term, keys, lines)
+                except EOFError:
+                    return
+                finally:
+                    paging.clear()
+                continue
+            elif what == "c-f":                          # the search view, then back where you were
                 screen.hide()
                 paging.set()
                 try:
