@@ -15,8 +15,11 @@ Like hobkin, it's the Python standard library and nothing else: **no dependencie
 
 - **Input that's yours.** Enter sends. Alt+Enter starts a new line (so does Shift+Enter, in terminals that tell
   it apart from Enter: kitty, WezTerm, recent iTerm2 and Windows Terminal; Ctrl+J works everywhere). A paste
-  lands as one block you can edit before sending, however many lines it has. Up arrow walks your history.
-- **Output above, never through.** What the agent says appears above your prompt while you type.
+  lands as one block you can edit before sending, however many lines it has; a long one (five lines or more)
+  shows as one line, `[pasted 30 lines]`, and goes in full (Backspace takes it out whole). The box grows with
+  what you write, from two rows to eight, then scrolls. Up arrow walks your history.
+- **Output above, never through.** What the agent says appears above your prompt while you type, and each
+  message you send has a divider above it.
 - **A status bar** with what the agent's doing right now.
 - **Help on F1** (and `/help`): every command, a line each; `/help model` for one in full.
 - **F2 goes round how much the chat shows:** hobkin's `talk` (what's said), `chores` (and its housekeeping),

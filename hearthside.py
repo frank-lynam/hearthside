@@ -4,7 +4,9 @@ hobkin itself is one stdlib-only file, and its own chat is deliberately plain: l
 Install hearthside beside it (`pip install hearthside`) and `hobkin chat` uses this instead:
 
 - an input editor that's yours: Enter sends, Alt+Enter (or Shift+Enter, where the terminal tells them apart, or
-  Ctrl+J) starts a new line, a paste lands as one block you can edit before sending, up arrow walks history;
+  Ctrl+J) starts a new line, a paste lands as one block you can edit before sending (a long one folded to a line,
+  [pasted 30 lines], until it's sent), up arrow walks history; the box grows from two rows to eight;
+- a divider above each message you send, so yours stand out;
 - output appears above what you're typing and never through it;
 - a status bar with what the agent's doing;
 - the /commands complete as you type, each with what it does beside it, and so do their arguments where the
@@ -43,9 +45,9 @@ try:
 except ImportError:                                      # pragma: no cover (not a POSIX terminal: the plain chat)
     termios = None
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
-HELP = ("-- chatting with {name}: Enter sends, Alt+Enter (or Shift+Enter) for a new line; a paste stays one message; "
+HELP = ("-- chatting with {name}: Enter sends, Alt+Enter (or Shift+Enter) for a new line; a paste stays one message (a long one folded); "
         "Tab completes /commands and paths{f1}; Ctrl-C clears, Ctrl-D leaves --")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 HEADER_RE = re.compile(r"^\d\d:\d\d(:\d\d)? \S+> ")          # a new message starts ("14:02:11 s1> ..."): any fence ends
@@ -731,6 +733,15 @@ class Menu:
 
 # --- the screen: output above, the input (with its menu and status) at the bottom, never full-screen ----------------
 
+INPUT_MIN, INPUT_MAX = 2, 8                          # the input box's height in rows: it grows with what you write
+FOLD = 5                                             # a paste of this many lines or more shows as one line until it's sent
+
+
+def divider(width: int) -> str:
+    """The line above each message you send, so yours stand out among the agent's."""
+    return DIM + "─" * max(10, min(width, 100)) + OFF
+
+
 class Screen:
     """Draws the live area at the bottom of the terminal (the input, its menu, the status bar) and prints output
     above it. It wraps lines itself (never leaning on the terminal's own wrapping), so it always knows where the
@@ -760,6 +771,11 @@ class Screen:
                     ccol = (cwidth(lead) if k == 0 else 0) + cwidth(line[a:c])
                 rows.append((lead if k == 0 else "") + line[a:b])
             pos += len(line) + 1
+        if not finished:                                 # the box: two rows to eight, then it scrolls with the cursor
+            if len(rows) > INPUT_MAX:
+                top = min(max(0, crow - INPUT_MAX + 1), len(rows) - INPUT_MAX)
+                rows, crow = rows[top:top + INPUT_MAX], crow - top
+            rows += [""] * (INPUT_MIN - len(rows))
         extra = []
         if menu and menu.items and not finished:
             extra += self.menu_rows(menu, width)
@@ -1055,6 +1071,12 @@ def run(editor, screen, keys, term, completer, local, send, draft, paging, resiz
         if text:
             screen.above(str(text).split("\n"))
 
+    pastes = {}                                      # a long paste is a token in the box ([pasted 30 lines]) until sent
+    def unfold(text):
+        for token, pasted in pastes.items():
+            text = text.replace(token, pasted)
+        return text
+
     while True:
         try:
             key = keys.next(0.5)
@@ -1068,14 +1090,23 @@ def run(editor, screen, keys, term, completer, local, send, draft, paging, resiz
         kind, what = key
         with screen.lock:
             menu = screen.menu
-            if kind in ("text", "paste"):
+            if kind == "paste" and what.count("\n") + 1 >= FOLD:
+                n = what.rstrip("\n").count("\n") + 1
+                token = f"[pasted {n} lines" + (f" #{len(pastes) + 1}]" if pastes else "]")
+                pastes[token] = what
+                editor.insert(token)
+                refresh_menu()
+            elif kind in ("text", "paste"):
                 editor.insert(what)
                 refresh_menu()
             elif what == "enter":
-                text = editor.text
+                shown_text = editor.text
+                text = unfold(shown_text)
+                pastes.clear()
                 screen.menu = None
                 editor.set("")
-                screen.above([(screen.prompt if i == 0 else screen.more) + ln for i, ln in enumerate(text.split("\n"))])
+                screen.above(([divider(width())] if text.strip() else []) +
+                             [(screen.prompt if i == 0 else screen.more) + ln for i, ln in enumerate(shown_text.split("\n"))])
                 editor.history.add(text)
                 editor.at, editor.saved = len(editor.history.entries), ""
                 draft("")
@@ -1119,7 +1150,12 @@ def run(editor, screen, keys, term, completer, local, send, draft, paging, resiz
                         editor.set(menu.text, menu.cursor)
                     screen.menu = None
             elif what in ("backspace", "c-h"):
-                editor.backspace()
+                token = next((t for t in pastes if editor.text[:editor.cursor].endswith(t)), None)
+                if token:                                # a folded paste goes as a whole
+                    editor.kill(editor.cursor - len(token), editor.cursor)
+                    del pastes[token]
+                else:
+                    editor.backspace()
                 refresh_menu()
             elif what == "delete":
                 editor.delete()
@@ -1129,6 +1165,7 @@ def run(editor, screen, keys, term, completer, local, send, draft, paging, resiz
                     return
                 editor.delete()
             elif what == "c-c":                          # what you typed is dropped, the chat stays
+                pastes.clear()
                 editor.set("")
                 editor.at = len(editor.history.entries)
                 screen.menu = None
@@ -1192,7 +1229,7 @@ def run(editor, screen, keys, term, completer, local, send, draft, paging, resiz
                     paging.clear()
             else:
                 continue                                 # keys with no job here change nothing
-            draft(editor.text)
+            draft(unfold(editor.text))
             screen.draw()
 
 

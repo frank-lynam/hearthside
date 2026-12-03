@@ -203,6 +203,28 @@ sent, *_ = run(["\x1b[200~pasted one\npasted two\npasted three\x1b[201~", " edit
 check("a paste lands as one block you can edit, sent as one message",
       sent == ["pasted one\npasted two\npasted three edited"], sent)
 
+long = "\n".join(f"line {i}" for i in range(1, 31))
+sent, _, _, _, pipe = run(["say ", "\x1b[200~" + long + "\x1b[201~", " please"], pause=0.4)
+box = [ln for ln in VT(100, 30).feed(pipe.snap).screen() if ln.startswith(">")]
+sent2, *_ = run(["say ", "\x1b[200~" + long + "\x1b[201~", " please\r"])
+check("a long paste is one line in the box ([pasted 30 lines]) and goes in full",
+      box == ["> say [pasted 30 lines] please"] and sent2 == ["say " + long + " please"], (box, sent2))
+sent, *_ = run(["\x1b[200~" + long + "\x1b[201~", "\x7f", "short\r"])
+check("Backspace after a folded paste takes it all", sent == ["short"], sent)
+
+sent, _, _, _, pipe = run(["one line"], pause=0.4)
+rows = VT(100, 30).feed(pipe.snap).screen()
+at = next(i for i, r in enumerate(rows) if r.startswith("> one line"))
+_, _, _, _, pipe = run(["\n".join(f"row {i}" for i in range(1, 16)).replace("\n", "\x1b\r")], pause=0.4)
+rows2 = [r for r in VT(100, 30).feed(pipe.snap).screen() if r.startswith(("> ", "  row")) or r.startswith("row")]
+check("the box is two rows for one line (room to grow) and at most eight, scrolling with the cursor",
+      rows[at + 1] == "" and rows[at + 2] == "s1 is thinking" and len(rows2) == 8 and rows2[-1].endswith("row 15"), (rows[at:at + 3], rows2))
+
+_, _, _, _, pipe = run(["hello there\r"], pause=0.4)
+lines = [ln for ln in VT(100, 30).feed(pipe.snap).lines() if ln]
+i = lines.index("> hello there")
+check("each message you send has a divider above it", set(lines[i - 1]) == {"─"}, lines[i - 2:i + 1])
+
 sent, local_got, *_ = run(["/copy 2\r", "/stop\r"])
 check("a local command is answered here and not sent; others are sent", local_got == ["2"] and sent == ["/stop"],
       (local_got, sent))
