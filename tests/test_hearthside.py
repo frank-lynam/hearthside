@@ -416,6 +416,27 @@ check("waiting for you: no spinner", bar.startswith(" · ") and bar.endswith("mo
 row = next((r for r in VT(100, 30).feed(pipe.snap).raw_screen() if "abc" in r), "")
 check("the prompt is a ❯", row.startswith("❯ abc"), row)
 
+# --- the whole history, loaded only when it's wanted -------------------------------------------------------------------
+asked = []
+def earlier(n):
+    asked.append(n)
+    return (f"conversation {n} back", [f"old line {n}", "needle here" if n == 2 else "nothing"]) if n <= 3 else None
+_, _, _, _, pipe = run(["x"], earlier=earlier)
+check("nothing older is read until it's wanted", asked == [], asked)
+PGUP, UP = "\x1b[5~", "\x1b[A"
+_, _, _, _, pipe = run([PGUP, PGUP, PGUP], earlier=earlier)
+check("PgUp past the top loads the conversation before, one at a time", asked == [1, 2], asked)
+seen = VT(100, 30).feed(pipe.snap)
+asked.clear()
+_, _, _, _, pipe = run([PGUP, PGUP, PGUP, PGUP, PGUP, PGUP, UP], earlier=earlier)
+check("...as far back as there is, and then no further", asked == [1, 2, 3, 4], asked)
+asked.clear()
+_, _, _, _, pipe = run(["\x06", "needle", "\r", "\x1b"], earlier=earlier)
+check("a search that runs out of matches loads older conversations until it finds one", asked[:2] == [1, 2] and 3 not in asked, asked)
+asked.clear()
+_, _, _, _, pipe = run(["\x06", "zzzunfindable", "\r", "\x1b"], earlier=earlier)
+check("...and says when it's not anywhere, having looked everywhere", asked == [1, 2, 3, 4], asked)
+
 # --- no dependencies --------------------------------------------------------------------------------------------------
 import ast  # noqa: E402
 src = open(hearthside.__file__).read()

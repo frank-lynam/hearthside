@@ -38,8 +38,15 @@ Like hobkin, it's the Python standard library and nothing else: **no dependencie
 - **Scroll back:** PgUp scrolls the chat above the input back through the whole conversation, in place and in
   colour, with the input and status bar where they were (PgUp/PgDn and the arrows move; End, Esc, or PgDn at the
   bottom comes back; typing comes back and types).
-- **Search:** Ctrl-F opens the conversation full-screen, searching (Enter to stop at a match, n and N for the next
-  and the one before); Esc or q brings you back to the chat with what you were typing.
+- **The whole history, when you want it:** keep going up past the top and the conversation before comes in (hobkin
+  hands over each one from before a compaction, under a `── ↑ set aside Thu 3 Dec 09:15` line), then the one before
+  that, as far back as there is. Nothing older is read until you reach it.
+- **Search everything:** Ctrl-F opens the conversation full-screen, searching (Enter to stop at a match, n and N for
+  the next and the one before). When it runs out of matches it reaches back into older conversations, one at a time,
+  until it finds one (`found 2 conversations back`) or says it isn't anywhere. Esc or q brings you back to the chat
+  with what you were typing.
+- **Where you joined:** the history comes first, then a marker, then the chat: hobkin draws its agent's antlers
+  there, so what's new is never mixed up with what came before.
 - **Tables lined up** in columns, and list bullets tidied, in the chat and in the scrollback.
 - **Drafts kept:** a half-written message survives leaving the chat or a dropped connection, and is there to
   finish when you come back (beside the history file, as `HISTORY.draft`, until it's sent or cleared with Ctrl-C).
@@ -63,6 +70,8 @@ hearthside.chat(
     send,                       # send(text): a message, newlines and all
     status=status,              # status() -> what it's doing, or None when it's waiting for you
     info=info,                  # info() -> a few words for the status bar's right side (model, context, limits)
+    earlier=earlier,            # earlier(n) -> (label, lines) of the n-th conversation back, or None: PgUp and search reach it
+    intro=intro,                # intro(): drawn between the history and the chat (where you joined)
     history="~/.my_history",    # input history (hearthside's own format)
     commands={"/stop": "finish and exit"},   # or just a list of words
     local={"/copy": copy, "/help": help},     # answered here, never sent: fn(rest) -> text to print ("/help" is F1)

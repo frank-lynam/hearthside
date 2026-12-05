@@ -17,8 +17,11 @@ Install hearthside beside it (`pip install hearthside`) and `hobkin chat` uses t
   full);
 - code blocks in what the agent says are coloured by their language;
 - Tab completes file paths, from the folder you started in;
-- PgUp scrolls the chat back in place, in colour, the input staying where it is (End or Esc comes back); Ctrl-F
-  opens the whole conversation to search it (n and N for the next and the one before), Esc or q to come back;
+- PgUp scrolls the chat back in place, in colour, the input staying where it is (End or Esc comes back), and on
+  past the top into the conversations before (where the program offers them: hobkin's, from before each
+  compaction), loaded only as you reach them; Ctrl-F searches all of it, reaching back until it finds a match
+  (n and N for the next and the one before), Esc or q to come back;
+- where you joined is marked between the history and the chat (hobkin draws its agent's antlers there);
 - tables the agent writes are lined up in columns, and list bullets tidied;
 - a half-written message is kept: leave, or lose the connection, and it's there when you come back.
 
@@ -47,7 +50,7 @@ try:
 except ImportError:                                      # pragma: no cover (not a POSIX terminal: the plain chat)
     termios = None
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 HELP = "  {name} · Enter sends · Alt+Enter new line{f1} · PgUp back · Ctrl-F search · Ctrl-D leaves"
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
@@ -935,16 +938,46 @@ def wrap_colour(line: str, width: int) -> list[str]:
     return rows
 
 
-def scroll_inline(screen, term, keys, lines: list[str]) -> None:
+class Earlier:
+    """The conversations before the one on screen, fetched one at a time as you scroll (or search) past the top:
+    earlier(n) -> (label, lines) for the n-th one back, or None when there are no more."""
+
+    def __init__(self, earlier):
+        self.fetch, self.n, self.done = earlier, 0, earlier is None
+
+    def next(self) -> list[str] | None:
+        """The next one back, as lines to put on top (a dim separator under it), or None when there are no more."""
+        if self.done:
+            return None
+        try:
+            got = self.fetch(self.n + 1)
+        except Exception:
+            got = None
+        if not got:
+            self.done = True
+            return None
+        self.n += 1
+        label, lines = got
+        return list(lines) + [DIM + (f"── ↑ {label} " if label else "") + "─" * 30 + OFF]
+
+
+def scroll_inline(screen, term, keys, lines: list[str], earlier=None) -> None:
     """PgUp: the chat above the input scrolls back, in place and in colour (the input and status bar stay where they
     are). PgUp/PgDn and the arrows move; End, Esc, or PgDn at the bottom comes back; typing comes back and types.
-    It draws over the screen, not into the terminal's own scrollback, and leaves the latest lines showing."""
+    It draws over the screen, not into the terminal's own scrollback, and leaves the latest lines showing. Up at
+    the top loads the conversation before (earlier), and the one before that, as far back as there is."""
     saved_status, screen.menu = screen.status, None
-    screen.status = "scrolled back: PgUp/PgDn or the arrows · End or Esc to come back"
+    hint = "scrolled back: PgUp/PgDn or the arrows · End or Esc to come back"
+    screen.status = hint
     cols, height = term.size()
-    rows = []
-    for ln in Painter().feed(list(lines), cols - 1):
-        rows += wrap_words(ln, cols - 1)
+    older = Earlier(earlier)
+
+    def rows_of(lines_):
+        out = []
+        for ln in Painter().feed(list(lines_), cols - 1):
+            out += wrap_words(ln, cols - 1)
+        return out
+    rows = rows_of(lines)
     h = max(1, height - len(screen.layout(screen.editor, None, screen.status)[0]))
     end = max(0, len(rows) - h)
     top = max(0, end - (h - 1))
@@ -963,8 +996,18 @@ def scroll_inline(screen, term, keys, lines: list[str]) -> None:
             if key is None:
                 continue
             kind, name = key
+            if name in ("pageup", "up", "home") and top == 0:          # at the top: the conversation before, if any
+                more = older.next()
+                if more is not None:
+                    added = rows_of(more)
+                    rows, top, end = added + rows, top + len(added), end + len(added)
+                    screen.status = hint + f" · {older.n} earlier loaded"
+                elif older.done:
+                    screen.status = hint + " · that's the very beginning"
             if name == "pageup":
                 top = max(0, top - (h - 1))
+            elif name == "home":
+                top = 0
             elif name == "pagedown":
                 if top >= end:
                     break
@@ -984,34 +1027,78 @@ def scroll_inline(screen, term, keys, lines: list[str]) -> None:
             paint(end)
 
 
-def scrollback(lines: list[str], search: bool = False, width: int = 100, term=None, keys: Keys | None = None) -> None:
+def scrollback(lines: list[str], search: bool = False, width: int = 100, term=None, keys: Keys | None = None,
+               earlier=None) -> None:
     """The conversation, full screen: PgUp/PgDn and the arrows scroll, Ctrl-F searches (Enter to stop there, n and
-    N for the next and the one before), Esc or q goes back. Starts at the end, where you were."""
+    N for the next and the one before), Esc or q goes back. Starts at the end, where you were. With `earlier`, the
+    whole history: scrolling past the top loads the conversation before, and a search that runs out of matches going
+    back loads older ones until it finds one (or there are no more)."""
     term = term or Terminal()
     keys = keys or Keys(term)
-    text = [ANSI_RE.sub("", ln) for ln in Painter().feed(list(lines), width)]     # tables lined up here too
+    clean = lambda ls: [ANSI_RE.sub("", ln) for ln in Painter().feed(list(ls), width)]    # tables lined up here too
+    text = clean(lines)
+    older = Earlier(earlier)
+
+    def load() -> int:
+        """The conversation before, on top: how many lines it added (0: no more)."""
+        nonlocal text, wrapped_at
+        more = older.next()
+        if more is None:
+            return 0
+        added = clean(more)
+        text, wrapped_at = added + text, None
+        return len(added)
     query, typing, at = "", search, None                 # what's searched for, whether it's being typed, the match
     term.write("\x1b[?1049h\x1b[?25l")
-    view, top, wrapped_at = None, None, None
+    view, top, wrapped_at, grown, note, wrapped_w = None, None, None, False, "", width
+
+    def rows_for(lines_, w):
+        """(text, kind) per row, wrapped at `w`: kind is ("head", its header's length), ("code", 0) or ("", 0)."""
+        out, fenced = [], False
+        for ln in lines_:
+            head = HEADER_RE.match(ln)
+            if head:
+                fenced = False
+            body = ln[head.end():] if head else ln
+            is_fence = body.lstrip().startswith("```")
+            kind = "code" if fenced or is_fence else ""
+            if is_fence:
+                fenced = not fenced
+            for k, row in enumerate(ANSI_RE.sub("", r) for r in wrap_words(ln, w)):   # between words, like the chat
+                out.append((row, ("head", head.end()) if head and k == 0 else (kind, 0)))
+        return out
+
+    def back(start):
+        """The nearest match above `start`, loading older conversations until there is one (or none are left):
+        (row, a note for the bar). Rows are as they are after any loading."""
+        nonlocal view, wrapped_at, top
+        found = find(view, query, start, -1)
+        searched = 0
+        while found is None:
+            added = load()
+            if not added:
+                return None, (" · not found in all history" if older.n or older.done else " · not found")
+            searched += 1
+            was = len(view)
+            view, wrapped_at = rows_for(text, wrapped_w), wrapped_w
+            shift = len(view) - was
+            top = (top or 0) + shift
+            found = find(view, query, shift, -1)        # only the new rows: the rest were searched already
+        return found, (f" · found {searched} conversation{'s' if searched != 1 else ''} back" if searched else "")
     try:
         while True:
             cols, rows = term.size()
             w, h = cols - 1, rows - 1
+            wrapped_w = w
             if wrapped_at != w:                          # (text, kind) per row: "head" (and its header's length), "code", ""
-                view, fenced = [], False
-                for ln in text:
-                    head = HEADER_RE.match(ln)
-                    if head:
-                        fenced = False
-                    body = ln[head.end():] if head else ln
-                    is_fence = body.lstrip().startswith("```")
-                    kind = "code" if fenced or is_fence else ""
-                    if is_fence:
-                        fenced = not fenced
-                    for k, (a, b) in enumerate(wrap(ln, w)):
-                        view.append((ln[a:b], ("head", head.end() - a) if head and k == 0 else (kind, 0)))
+                was = len(view) if view is not None else None
+                view = rows_for(text, w)
                 if top is None:
                     top = max(0, len(view) - h)
+                elif was is not None and grown:          # older lines came in on top: stay on what you were reading
+                    top += len(view) - was
+                    at = at + len(view) - was if at is not None else None
+                grown = False
                 wrapped_at = w
             top = max(0, min(top, max(0, len(view) - h)))
             out = ["\x1b[H"]
@@ -1024,8 +1111,9 @@ def scrollback(lines: list[str], search: bool = False, width: int = 100, term=No
                     out.append(shown + "\x1b[K\r\n")
                 else:
                     out.append("\x1b[K\r\n")
-            bar = (f" Search: {query}" if typing else
-                   " PgUp/PgDn · Ctrl-F search, n/N · Esc or q: back to the chat" + (f"   [{query}]" if query else ""))
+            loaded = f" · {older.n} earlier loaded" if older.n else ""
+            bar = (f" Search{' all history' if earlier else ''}: {query}{note}" if typing else
+                   " PgUp/PgDn · Ctrl-F search, n/N · Esc or q: back to the chat" + loaded + (f"   [{query}]{note}" if query else ""))
             out.append(REVERSE + bar[:w] + " " * max(0, w - cwidth(bar[:w])) + OFF)
             term.write("".join(out))
             key = keys.next(0.5)
@@ -1047,18 +1135,21 @@ def scrollback(lines: list[str], search: bool = False, width: int = 100, term=No
                     typing = False
                     continue
                 if query:                                # as you type: the nearest match above where you were
-                    at = find(view, query, len(view) if at is None else at + 1, -1)
-                    if at is not None:
-                        top = at - h // 2
+                    found, note = back(len(view) if at is None else at + 1)
+                    if found is not None:
+                        at, top = found, found - h // 2
                 continue
             if name in ("escape", "q") or (kind == "text" and name == "q"):
                 return
             if name in ("c-f",) or (kind == "text" and name == "/"):
                 typing, query, at = True, "", top + h
             elif kind == "text" and name in ("n", "N") and query:
-                found = find(view, query, at if at is not None else top + h, -1 if name == "n" else 1)
+                start = at if at is not None else top + h
+                found, note = back(start) if name == "n" else (find(view, query, start, 1), "")
                 if found is not None:
                     at, top = found, found - h // 2
+            elif name in ("pageup", "up", "home") and top <= 0 and load():   # past the top: the conversation before
+                grown = True
             elif name == "pageup":
                 top -= h - 1
             elif name == "pagedown":
@@ -1095,7 +1186,7 @@ def mark(row: str, query: str) -> str:
 
 def chat(name: str, recent: list[str], poll, send, *, status=None, history: str | None = None,
          commands=(), local: dict | None = None, arguments: dict | None = None, backlog=None,
-         interval: float = 0.3, terminal=None, info=None) -> None:
+         interval: float = 0.3, terminal=None, info=None, earlier=None, intro=None) -> None:
     """Talk to an agent until Ctrl-D.
 
     name     who you're talking to (shown in the help line)
@@ -1109,6 +1200,11 @@ def chat(name: str, recent: list[str], poll, send, *, status=None, history: str 
              "/help" here is also F1, and "/show" (how much it shows: called with "" for the next level) F2.
     arguments {"/word": fn() -> [(value, what it is)]}: what can follow that command, offered as a menu
     backlog() the whole conversation so far, as lines, for scrolling back (PgUp): default, what this chat has shown
+    earlier(n) the n-th conversation before the one backlog() gives (1 = the one just before), as (label, lines), or
+             None when there are no more: scrolling back past the top, or a search that runs out, loads them one
+             at a time, so the whole history is there without being read until it's wanted
+    intro()  drawn between the history and the chat, marking where you joined (hobkin's: the agent's antlers); the
+             terminal is in its ordinary mode while it runs, so it can print and animate as it likes
     info()   a few words for the status bar's right-hand side (say, the model, how full its context is, what's
              left of its rate limit), or None; asked every couple of seconds
     terminal  where to draw and read keys (default: this process's terminal; `Pipe()` drives it without one)
@@ -1154,8 +1250,17 @@ def chat(name: str, recent: list[str], poll, send, *, status=None, history: str 
     keys = Keys(term)
     term.start()
     try:
-        first = paint.feed(list(recent), width()) + [DIM + HELP.format(name=name, f1=" · F1 help" if "/help" in local else "") + OFF]
-        term.write("".join(r + "\x1b[0m\r\n" for ln in first for part in ln.split("\n") for r in wrap_words(part, width())))
+        rows_of = lambda lines: "".join(r + "\x1b[0m\r\n" for ln in lines for part in ln.split("\n") for r in wrap_words(part, width()))
+        term.write(rows_of(paint.feed(list(recent), width())))
+        if intro:                                        # where you joined: between what came before and the chat
+            term.stop()
+            try:
+                intro()
+            except Exception:
+                pass
+            finally:
+                term.start()
+        term.write(rows_of([DIM + HELP.format(name=name, f1=" · F1 help" if "/help" in local else "") + OFF]))
         try:
             screen.status = status_text()
             screen.busy = bool(status and status())
@@ -1200,7 +1305,7 @@ def chat(name: str, recent: list[str], poll, send, *, status=None, history: str 
             old = None
         try:
             run(editor, screen, keys, term, completer, local, send, draft, paging, resized,
-                lambda: backlog() if backlog else shown, width)
+                lambda: backlog() if backlog else shown, width, earlier)
         finally:
             if old is not None:
                 signal.signal(signal.SIGWINCH, old)
@@ -1214,7 +1319,7 @@ def chat(name: str, recent: list[str], poll, send, *, status=None, history: str 
             term.stop()
 
 
-def run(editor, screen, keys, term, completer, local, send, draft, paging, resized, transcript, width):
+def run(editor, screen, keys, term, completer, local, send, draft, paging, resized, transcript, width, earlier=None):
     """The chat's keyboard loop: each key edits the message, moves through the menu, or acts."""
     def refresh_menu(tab=False):
         typed = editor.text[:editor.cursor]
@@ -1378,7 +1483,7 @@ def run(editor, screen, keys, term, completer, local, send, draft, paging, resiz
                         lines = transcript()
                     except Exception:
                         lines = []
-                    scroll_inline(screen, term, keys, lines)
+                    scroll_inline(screen, term, keys, lines, earlier)
                 except EOFError:
                     return
                 finally:
@@ -1392,7 +1497,7 @@ def run(editor, screen, keys, term, completer, local, send, draft, paging, resiz
                         lines = transcript()
                     except Exception:
                         lines = []
-                    scrollback(lines, search=what == "c-f", width=width(), term=term, keys=keys)
+                    scrollback(lines, search=what == "c-f", width=width(), term=term, keys=keys, earlier=earlier)
                 except EOFError:
                     return
                 finally:
