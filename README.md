@@ -20,7 +20,12 @@ Like hobkin, it's the Python standard library and nothing else: **no dependencie
   what you write, from two rows to eight, then scrolls. Up arrow walks your history.
 - **Output above, never through.** What the agent says appears above your prompt while you type, and each
   message you send has a divider above it.
-- **A status bar** with what the agent's doing right now.
+- **A status bar** with what the agent's doing right now (a spinner while it works) and, on the right, the model,
+  how full its context is and what's left of its rate limit (`nemotron-3-ultra · ctx 12% · 212/300 left`).
+- **Words kept whole.** hearthside wraps every line itself, between words, never inside one, and a wrapped row lines up
+  under its paragraph, list item or quote, so long replies read like prose rather than a ragged edge.
+- **Messages you can tell apart:** each starts with its sender (`● lookout 13:56`) on a line of its own, with a
+  little air above; your own have a rule above and the `❯` prompt.
 - **Help on F1** (and `/help`): every command, a line each; `/help model` for one in full.
 - **F2 goes round how much the chat shows:** hobkin's `talk` (what's said), `chores` (and its housekeeping),
   `tools` (and what it runs) and `full` (everything, output too); `/show LEVEL` picks one.
@@ -57,6 +62,7 @@ hearthside.chat(
     poll,                       # poll() -> new output lines; called from a thread
     send,                       # send(text): a message, newlines and all
     status=status,              # status() -> what it's doing, or None when it's waiting for you
+    info=info,                  # info() -> a few words for the status bar's right side (model, context, limits)
     history="~/.my_history",    # input history (hearthside's own format)
     commands={"/stop": "finish and exit"},   # or just a list of words
     local={"/copy": copy, "/help": help},     # answered here, never sent: fn(rest) -> text to print ("/help" is F1)

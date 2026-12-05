@@ -8,7 +8,9 @@ Install hearthside beside it (`pip install hearthside`) and `hobkin chat` uses t
   [pasted 30 lines], until it's sent), up arrow walks history; the box grows from two rows to eight;
 - a divider above each message you send, so yours stand out;
 - output appears above what you're typing and never through it;
-- a status bar with what the agent's doing;
+- a status bar with what the agent's doing (a spinner while it works) and, on the right, what the program adds
+  (hobkin's: the model, how full its context is, what's left of its rate limit);
+- long lines wrapped between words, never inside one, wrapped rows lined up under their paragraph or list item;
 - the /commands complete as you type, each with what it does beside it, and so do their arguments where the
   program offers them (hobkin's /model: a menu of your models, with their services and any rate limit);
 - F1 shows the help; F2 goes round how much the chat shows (the program's /show: hobkin's talk, chores, tools,
@@ -45,16 +47,19 @@ try:
 except ImportError:                                      # pragma: no cover (not a POSIX terminal: the plain chat)
     termios = None
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
-HELP = ("-- chatting with {name}: Enter sends, Alt+Enter (or Shift+Enter) for a new line; a paste stays one message (a long one folded); "
-        "Tab completes /commands and paths{f1}; Ctrl-C clears, Ctrl-D leaves --")
+HELP = "  {name} · Enter sends · Alt+Enter new line{f1} · PgUp back · Ctrl-F search · Ctrl-D leaves"
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
-HEADER_RE = re.compile(r"^\d\d:\d\d(:\d\d)? \S+> ")          # a new message starts ("14:02:11 s1> ..."): any fence ends
+HEADER_RE = re.compile(r"^(\d\d:\d\d(:\d\d)? \S+> |● \S+)")   # a new message starts ("14:02:11 s1> ...", "● s1 14:02"): any fence ends
 TABLE_RE = re.compile(r"^\s*\|.*\|\s*$")                        # a Markdown table row
 RULE_RE = re.compile(r"^\s*\|(\s*:?-{2,}:?\s*\|)+\s*$")          # its |---|---| line
 BULLET_RE = re.compile(r"^(\s*)[-*] (?=\S)")                     # a list item
 DIM, BOLD, REVERSE, OFF = "\x1b[2m", "\x1b[1m", "\x1b[7m", "\x1b[0m"
+ACCENT = "\x1b[1;35m"                                            # the agent's colour: the prompt, the spinner
+BAR = "\x1b[48;5;236m\x1b[38;5;250m"                             # the status bar: a quiet band under the input
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+HANG_RE = re.compile(r" *(?:[•*-] |\d{1,3}[.)] |▎ )")             # a list item or quote: its wrapped rows line up after it
 ESC_WAIT = 0.05                                                  # a lone Esc is Esc after this long (else Alt+key)
 
 
@@ -91,6 +96,56 @@ def wrap(text: str, width: int, first: int = 0) -> list[tuple[int, int]]:
             start, col = i, 0
         col += w
     rows.append((start, len(text)))
+    return rows
+
+
+def wrap_words(line: str, width: int) -> list[str]:
+    """A coloured line cut into rows of at most `width` columns at spaces (a word longer than a row is cut), each
+    row after the first indented like the line (or, for a list item or a quote, lined up after its marker), and
+    carrying the colours that were on where it starts. Never left to the terminal: it breaks words anywhere."""
+    chars, pos, i = [], [], 0
+    while i < len(line):
+        m = ANSI_RE.match(line, i)
+        if m:
+            i = m.end()
+            continue
+        chars.append(line[i])
+        pos.append(i)
+        i += 1
+    plain = "".join(chars)
+    if sum(char_width(c) for c in plain) <= width:
+        return [line]
+    lead = len(plain) - len(plain.lstrip(" "))
+    marker = HANG_RE.match(plain)
+    hang = min(len(marker.group(0)) if marker else lead, width // 2)
+    spans, s, first = [], 0, True
+    while s < len(plain):
+        room, col, j, space = width - (0 if first else hang), 0, s, -1
+        while j < len(plain):
+            w = char_width(plain[j])
+            if col + w > room:
+                break
+            if plain[j] == " " and j > s and (not first or j > lead):
+                space = j
+            col += w
+            j += 1
+        if j >= len(plain):
+            spans.append((s, len(plain)))
+            break
+        end = space if space > s else max(j, s + 1)
+        spans.append((s, end))
+        s, first = end, False
+        while s < len(plain) and plain[s] == " ":
+            s += 1
+    rows = []
+    for k, (a, b) in enumerate(spans):
+        start, stop = (0 if k == 0 else pos[a]), (pos[b] if b < len(pos) else len(line))
+        on = ""
+        for m in ANSI_RE.finditer(line, 0, start):           # the colours on where this row starts
+            code = m.group(0)
+            if code.endswith("m"):
+                on = "" if code in ("\x1b[0m", "\x1b[m") else on + code
+        rows.append((" " * hang if k else "") + (on if k else "") + line[start:stop] + OFF)
     return rows
 
 
@@ -754,6 +809,8 @@ class Screen:
         self.shown = False
         self.editor = self.menu = None
         self.status = None
+        self.info = None                                 # the status bar's right-hand side (model, context, limits)
+        self.busy = False                                # the agent's working: the spinner turns
 
     def layout(self, editor: Editor, menu: Menu | None, status: str | None, finished: bool = False):
         """The rows to draw, and the cursor's (row, column)."""
@@ -780,7 +837,7 @@ class Screen:
         if menu and menu.items and not finished:
             extra += self.menu_rows(menu, width)
         if status is not None and not finished:
-            extra.append(DIM + status[:max(0, width)] + OFF)
+            extra.append(self.bar(status, width))
         room = max(1, lines - 1)
         if len(rows) + len(extra) > room:                # too tall: the menu goes first, then input around the cursor
             extra = extra[-1:] if status is not None and not finished else []
@@ -789,6 +846,20 @@ class Screen:
                 top = min(max(0, crow - keep + 1), len(rows) - keep)
                 rows, crow = rows[top:top + keep], crow - top
         return rows + extra, crow, ccol
+
+    def bar(self, status: str, width: int) -> str:
+        """The status bar: a spinner while the agent works, what it's doing, and on the right the program's info
+        (its model, how full its context is, what's left of its rate limit), on a quiet band the width of the
+        screen. The info goes first when there isn't room for both."""
+        spin = (SPIN[int(time.monotonic() * 10) % len(SPIN)] + " ") if self.busy else "· "
+        left, right = f" {spin}{status}", (f"{self.info} " if self.info else "")
+        if cwidth(left) + cwidth(right) + 2 > width:
+            right = ""
+        if cwidth(left) > width:
+            left = left[:max(0, width - 1)] + "…"
+        gap = max(0, width - cwidth(left) - cwidth(right))
+        painted = left.replace(spin, (ACCENT if self.busy else "") + spin + OFF + BAR, 1) if self.busy else left
+        return BAR + painted + " " * gap + "\x1b[38;5;245m" + right + OFF
 
     @staticmethod
     def menu_rows(menu: Menu, width: int, show: int = 6) -> list[str]:
@@ -828,7 +899,9 @@ class Screen:
     def above(self, lines: list[str]):
         """Print lines above the live area (which is drawn again under them)."""
         with self.lock:
-            out = "\x1b[?25l" + self.erase() + "".join(ln.replace("\n", "\r\n") + "\x1b[0m\r\n" for ln in lines)
+            width = self.term.size()[0] - 1
+            rows = [r for ln in lines for part in str(ln).split("\n") for r in wrap_words(part, width)]
+            out = "\x1b[?25l" + self.erase() + "".join(r + "\x1b[0m\r\n" for r in rows)
             self.term.write(out)
             self.draw()
 
@@ -871,7 +944,7 @@ def scroll_inline(screen, term, keys, lines: list[str]) -> None:
     cols, height = term.size()
     rows = []
     for ln in Painter().feed(list(lines), cols - 1):
-        rows += wrap_colour(ln, cols - 1)
+        rows += wrap_words(ln, cols - 1)
     h = max(1, height - len(screen.layout(screen.editor, None, screen.status)[0]))
     end = max(0, len(rows) - h)
     top = max(0, end - (h - 1))
@@ -1022,7 +1095,7 @@ def mark(row: str, query: str) -> str:
 
 def chat(name: str, recent: list[str], poll, send, *, status=None, history: str | None = None,
          commands=(), local: dict | None = None, arguments: dict | None = None, backlog=None,
-         interval: float = 0.3, terminal=None) -> None:
+         interval: float = 0.3, terminal=None, info=None) -> None:
     """Talk to an agent until Ctrl-D.
 
     name     who you're talking to (shown in the help line)
@@ -1036,6 +1109,8 @@ def chat(name: str, recent: list[str], poll, send, *, status=None, history: str 
              "/help" here is also F1, and "/show" (how much it shows: called with "" for the next level) F2.
     arguments {"/word": fn() -> [(value, what it is)]}: what can follow that command, offered as a menu
     backlog() the whole conversation so far, as lines, for scrolling back (PgUp): default, what this chat has shown
+    info()   a few words for the status bar's right-hand side (say, the model, how full its context is, what's
+             left of its rate limit), or None; asked every couple of seconds
     terminal  where to draw and read keys (default: this process's terminal; `Pipe()` drives it without one)
     A message you've half written is kept beside the history file (HISTORY.draft) until it's sent or cleared.
     """
@@ -1070,7 +1145,7 @@ def chat(name: str, recent: list[str], poll, send, *, status=None, history: str 
 
     width = lambda: max(20, term.size()[0] - 1)
     shown = list(recent)                                 # what this chat has shown, for the scrollback view
-    screen = Screen(term)
+    screen = Screen(term, prompt=ACCENT + "❯" + OFF + " ")
     editor = Editor(hist, draft())
     screen.editor = editor
     status_text = (lambda: status() or f"{name} is waiting for you") if status else (lambda: None)
@@ -1079,17 +1154,18 @@ def chat(name: str, recent: list[str], poll, send, *, status=None, history: str 
     keys = Keys(term)
     term.start()
     try:
-        term.write("".join(ln + "\x1b[0m\r\n" for ln in paint.feed(list(recent), width())))
-        term.write(HELP.format(name=name, f1="; F1 for help" if "/help" in local else "") +
-                   " (PgUp scrolls back, Ctrl-F searches)\r\n")
+        first = paint.feed(list(recent), width()) + [DIM + HELP.format(name=name, f1=" · F1 help" if "/help" in local else "") + OFF]
+        term.write("".join(r + "\x1b[0m\r\n" for ln in first for part in ln.split("\n") for r in wrap_words(part, width())))
         try:
             screen.status = status_text()
+            screen.busy = bool(status and status())
+            screen.info = info() if info else None
         except Exception:
             screen.status = None
         screen.draw()
 
         def printer():
-            held, last_status, since = [], screen.status, 0.0
+            held, last_status, since, info_at = [], screen.status, 0.0, 0.0
             while not done.is_set():
                 try:
                     new = poll()
@@ -1098,16 +1174,25 @@ def chat(name: str, recent: list[str], poll, send, *, status=None, history: str 
                     if held and not paging.is_set():     # while the scrollback view is open, output waits
                         screen.above(paint.feed(held, width()))
                         held = []
+                    changed = False
                     if status and time.monotonic() - since > 0.5:
                         since = time.monotonic()
+                        busy = bool(status())
                         now = status_text()
-                        if now != last_status and not paging.is_set():
-                            with screen.lock:
-                                screen.status = last_status = now
-                                screen.draw()
+                        if now != last_status or busy != screen.busy:
+                            screen.busy, last_status, changed = busy, now, True
+                    if info and time.monotonic() - info_at > 2:
+                        info_at = time.monotonic()
+                        fresh = info()
+                        if fresh != screen.info:
+                            screen.info, changed = fresh, True
+                    if (changed or screen.busy) and not paging.is_set():   # (busy: the spinner turns)
+                        with screen.lock:
+                            screen.status = last_status
+                            screen.draw()
                 except Exception:                        # a hiccup reading the agent's output never ends the chat
                     pass
-                done.wait(interval)
+                done.wait(0.12 if screen.busy else interval)
         threading.Thread(target=printer, daemon=True).start()
         try:
             old = signal.signal(signal.SIGWINCH, lambda *_: resized.set())

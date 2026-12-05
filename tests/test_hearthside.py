@@ -114,9 +114,20 @@ class VT:
         return self
 
     def lines(self):
-        return self.scrolled + ["".join(r).rstrip() for r in self.main]
+        return [self.norm(r) for r in self.scrolled + ["".join(r).rstrip() for r in self.main]]
+
+    @staticmethod
+    def norm(r):
+        r = r.replace("❯ ", "> ", 1) if r.startswith("❯ ") else r
+        m = re.match(r"^ [·⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] (.*)$", r)
+        return m.group(1).rstrip() if m else r
 
     def screen(self):
+        """The rows as text, the way the older checks read them: the prompt as "> ", the status bar's text without
+        its spinner or band (the new look is checked on its own, with raw_screen)."""
+        return [self.norm(r) for r in self.raw_screen()]
+
+    def raw_screen(self):
         return ["".join(r).rstrip() for r in self.grid]
 
 
@@ -377,6 +388,33 @@ threading.Thread(target=lambda: (time.sleep(0.3), pipe.send("ten\r"), time.sleep
 hearthside.chat("s1", [], lambda: [], sent.append, history=hist, interval=0.05, terminal=pipe)
 check("a half-written message survives a dropped connection, and is there to finish next time",
       kept == "half writ" and sent == ["half written"] and not os.path.exists(hist + ".draft"), (kept, sent))
+
+# --- the look: words kept whole, wrapped rows lined up, the status bar --------------------------------------------------
+W = hearthside.wrap_words
+plain_rows = lambda rows: [hearthside.ANSI_RE.sub("", r) for r in rows]
+para = "    " + "the quick brown fox jumps over the lazy dog " * 4
+rows = plain_rows(W(para.rstrip(), 40))
+check("long lines break between words, never inside one, and wrapped rows keep the paragraph's indent",
+      all(len(r) <= 40 for r in rows) and all(r.startswith("    ") for r in rows) and
+      " ".join(r.strip() for r in rows) == para.strip(), rows)
+rows = plain_rows(W("  • " + "item words go on and on " * 4, 36))
+check("a list item's wrapped rows line up after its bullet", all(r.startswith("    ") for r in rows[1:]) and
+      rows[0].startswith("  • "), rows)
+rows = W("\x1b[32m" + "green words " * 8 + "\x1b[0m", 30)
+check("a colour that's on where a row starts is carried onto it", all(r.startswith("\x1b[32m") or
+      hearthside.ANSI_RE.sub("", r).startswith(" ") and "\x1b[32m" in r for r in rows) and len(rows) > 1, rows)
+check("a word longer than the row is cut rather than overflowing", all(len(r) <= 10 for r in plain_rows(W("x" * 25, 10))))
+check("short lines are left as they are", W("\x1b[1mhi\x1b[0m", 40) == ["\x1b[1mhi\x1b[0m"])
+_, _, _, _, pipe = run(["abc"], status=lambda: "s1 is thinking", info=lambda: "model-x · ctx 12% · 212/300 left")
+raw = VT(100, 30).feed(pipe.snap).raw_screen()
+bar = next((r for r in raw if "s1 is thinking" in r), "")
+check("the status bar: a spinner while it works, and the program's info on the right",
+      bar[:3].strip() in hearthside.SPIN and bar.endswith("model-x · ctx 12% · 212/300 left"), bar)
+_, _, _, _, pipe = run(["abc"], status=lambda: None, info=lambda: "model-x")
+bar = next((r for r in VT(100, 30).feed(pipe.snap).raw_screen() if "waiting for you" in r), "")
+check("waiting for you: no spinner", bar.startswith(" · ") and bar.endswith("model-x"), bar)
+row = next((r for r in VT(100, 30).feed(pipe.snap).raw_screen() if "abc" in r), "")
+check("the prompt is a ❯", row.startswith("❯ abc"), row)
 
 # --- no dependencies --------------------------------------------------------------------------------------------------
 import ast  # noqa: E402
