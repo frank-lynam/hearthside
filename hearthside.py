@@ -50,7 +50,7 @@ try:
 except ImportError:                                      # pragma: no cover (not a POSIX terminal: the plain chat)
     termios = None
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 HELP = "  {name} · Enter sends · Alt+Enter new line{f1} · PgUp back · Ctrl-F search · Ctrl-D leaves"
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
@@ -979,6 +979,19 @@ def scroll_inline(screen, term, keys, lines: list[str], earlier=None) -> None:
         return out
     rows = rows_of(lines)
     h = max(1, height - len(screen.layout(screen.editor, None, screen.status)[0]))
+    # Less than two screens since the program last started afresh (right after a compaction, say): what was on the
+    # screen a moment ago is mostly in the conversation before, so load it now rather than show a near-empty page
+    # (and make PgUp find it on the second press). Still short with nothing older: keep it at the bottom, by the
+    # input, as it was on the screen, not at the top over a screen of nothing.
+    while len(rows) < 2 * h:
+        more = older.next()
+        if more is None:
+            break
+        rows = rows_of(more) + rows
+    if older.n:
+        screen.status = hint + f" · {older.n} earlier loaded"
+    if len(rows) < h:
+        rows = [""] * (h - len(rows)) + rows
     end = max(0, len(rows) - h)
     top = max(0, end - (h - 1))
 

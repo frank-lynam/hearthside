@@ -424,8 +424,20 @@ def earlier(n):
 _, _, _, _, pipe = run(["x"], earlier=earlier)
 check("nothing older is read until it's wanted", asked == [], asked)
 PGUP, UP = "\x1b[5~", "\x1b[A"
-_, _, _, _, pipe = run([PGUP, PGUP, PGUP], earlier=earlier)
-check("PgUp past the top loads the conversation before, one at a time", asked == [1, 2], asked)
+long = [f"line {i}" for i in range(80)]
+_, _, _, _, pipe = run([PGUP, PGUP, PGUP, PGUP], earlier=earlier, backlog=lambda: long)
+check("PgUp past the top loads the conversation before, one at a time", asked == [1], asked)
+asked.clear()
+_, _, _, _, pipe = run([PGUP], earlier=earlier, backlog=lambda: ["just compacted"])
+scr = VT(100, 30).feed(pipe.snap).screen()
+at = [i for i, r in enumerate(scr) if "just compacted" in r]
+check("a short conversation (just after a compaction) brings the ones before with it, at once, and sits by the input",
+      asked == [1, 2, 3, 4] and at and all("old line" not in r for r in scr[at[0]:]) and any("old line 1" in r for r in scr[:at[0]]), scr)
+asked.clear()
+_, _, _, _, pipe = run([PGUP], backlog=lambda: ["only line"])
+scr = VT(100, 30).feed(pipe.snap).screen()
+at = [i for i, r in enumerate(scr) if "only line" in r]
+check("...and with nothing older, a short one stays at the bottom, not at the top over blank rows", at and at[0] > 20, scr)
 seen = VT(100, 30).feed(pipe.snap)
 asked.clear()
 _, _, _, _, pipe = run([PGUP, PGUP, PGUP, PGUP, PGUP, PGUP, UP], earlier=earlier)
